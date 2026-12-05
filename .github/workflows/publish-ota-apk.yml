@@ -1,0 +1,72 @@
+name: Publish MobiBiz OTA beta APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      artifact_url:
+        description: One-time expiring download URL for the validated MobiBiz Android APK artifact ZIP
+        required: true
+        type: string
+      release_tag:
+        description: Public prerelease tag to create
+        required: true
+        default: v1.1.0-ota-preview
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  publish-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download the validated Android build artifact
+        env:
+          ARTIFACT_URL: ${{ inputs.artifact_url }}
+        run: |
+          set -euo pipefail
+          test -n "$ARTIFACT_URL" || { echo "::error::Artifact URL is required."; exit 1; }
+          echo "::add-mask::$ARTIFACT_URL"
+          curl --fail --location --silent --show-error --retry 2 "$ARTIFACT_URL" --output /tmp/mobibiz-apk-artifact.zip
+          unzip -t /tmp/mobibiz-apk-artifact.zip
+      - name: Extract and validate the APK
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/mobibiz-apk-extracted
+          unzip -q /tmp/mobibiz-apk-artifact.zip -d /tmp/mobibiz-apk-extracted
+          mapfile -t apks < <(find /tmp/mobibiz-apk-extracted -type f -name '*.apk' -print)
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one APK in the build artifact; found ${#apks[@]}."
+            find /tmp/mobibiz-apk-extracted -maxdepth 4 -type f -print
+            exit 1
+          fi
+          cp "${apks[0]}" MobiBiz.apk
+          unzip -t MobiBiz.apk
+          sha256sum MobiBiz.apk | tee /tmp/mobibiz-apk-sha256.txt
+          {
+            echo "## MobiBiz OTA beta APK"
+            echo
+            echo "- File: MobiBiz.apk"
+            echo "- Size: $(stat -c '%s' MobiBiz.apk) bytes"
+            echo "- SHA-256: $(cut -d ' ' -f1 /tmp/mobibiz-apk-sha256.txt)"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish public prerelease asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          name: MobiBiz Android OTA Beta v1.1.0
+          prerelease: true
+          make_latest: false
+          fail_on_unmatched_files: true
+          files: MobiBiz.apk
+          body: |
+            ## MobiBiz Android OTA beta preview
+
+            This is the first OTA-capable MobiBiz Android package. It includes the Capacitor updater configured for the Capgo **beta** channel.
+
+            **Install this APK once** to enable subsequent compatible web-layer updates through Capgo. Native Android changes, permissions, or plugin changes still require a new APK.
+
+            **Preview/testing build:** this APK was built with the MobiBiz development Clerk publishable key and staging API endpoint. It is not the production release. Use a test account and test business while production authentication and backend configuration are being verified.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
